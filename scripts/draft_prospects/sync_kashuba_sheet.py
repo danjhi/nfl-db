@@ -13,9 +13,12 @@ Guardrails (all live in this file, none in the sheet):
   - prospects in the table but missing from the sheet are reported, never deleted
   - blank Value / SF_Value cells are skipped, not written as NULL (NULL hides a
     prospect from the site; pass --allow-cuts to let a blank pair cut a prospect)
+  - a 0/0 pair means "off the 2027 board": the prospect is hidden (NULL), no guard
+    (added 2026-12-02 for Ahmad Hardy, moved to Mike's 2028 rankings)
   - non-numeric or out-of-range values (0..MAX_VALUE) are skipped and reported
-  - a single change larger than MAX_STEP points, or more than MAX_CHANGES rows changing
-    in one run, is held back until --force (guards a pasted-over or shifted sheet)
+  - more than MAX_CHANGES rows changing in one run is held back until --force (guards a
+    pasted-over or shifted sheet). No per-player move limit: Mike's single moves always
+    apply (the 15-point limit was removed 2026-12-02 after it held Ahmad Hardy for weeks)
   - values_updated_at is stamped only on rows whose numbers actually changed
   - every apply writes a pre-state backup to data/draft_prospects/ first
 
@@ -71,7 +74,6 @@ DEFAULT_CREDS = Path.home() / "dev" / "ff-stat-sim" / ".gcp-sheets-sa.json"
 BACKUP_DIR = ROOT_DIR / "data" / "draft_prospects"
 
 MAX_VALUE = 60      # dynasty_values scale: tier-top veterans sit in the 50s; no prospect exceeds it
-MAX_STEP = 15       # largest single-run move accepted without --force
 MAX_CHANGES = 30    # most rows accepted in one run without --force (half the board)
 WALL_CLOCK_CAP = 300
 
@@ -256,7 +258,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Sync Kashuba's 2027 prospect sheet into draft_prospects")
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
     ap.add_argument("--force", action="store_true",
-                    help=f"accept moves larger than {MAX_STEP} points and runs changing more than {MAX_CHANGES} rows")
+                    help=f"accept runs changing more than {MAX_CHANGES} rows")
     ap.add_argument("--allow-cuts", action="store_true",
                     help="a row with BOTH values blank nulls the prospect's values (hides it from the site)")
     ap.add_argument("--no-writeback", action="store_true", help="skip the Sync Status tab")
@@ -334,6 +336,14 @@ def main() -> int:
                 problems.append(f"{r['name']}: both values blank on the sheet (kept {fmt(num(t['value']))}/{fmt(num(t['sf_value']))}; "
                                 f"--allow-cuts would hide the prospect)")
             continue
+        if v == 0 and sf == 0:
+            # Mike's 0/0 = off the 2027 board (e.g. Ahmad Hardy "Moving to 2028 rankings",
+            # Dan 2026-12-02): hide it like a cut, no guard, and never re-show it at 0.
+            if t["value"] is not None or t["sf_value"] is not None:
+                changes.append({"t": t, "r": r, "value": None, "sf_value": None, "cut": True})
+            else:
+                unchanged += 1
+            continue
         if v is None or sf is None:
             problems.append(f"{r['name']}: only one value filled (V={r['value'] or '-'} SF={r['sf_value'] or '-'}), skipped")
             continue
@@ -342,12 +352,7 @@ def main() -> int:
         if cur_v == v and cur_sf == sf:
             unchanged += 1
             continue
-        step = max(abs((cur_v if cur_v is not None else v) - v), abs((cur_sf if cur_sf is not None else sf) - sf))
-        chg = {"t": t, "r": r, "value": v, "sf_value": sf, "cut": False, "step": step}
-        if step > MAX_STEP and not args.force:
-            held.append(f"{r['name']}: {fmt(cur_v)}/{fmt(cur_sf)} -> {fmt(v)}/{fmt(sf)} moves {step:g} > {MAX_STEP} (held; --force to accept)")
-            continue
-        changes.append(chg)
+        changes.append({"t": t, "r": r, "value": v, "sf_value": sf, "cut": False})
 
     missing_from_sheet = [t for t in table if t["dan_id"] not in seen_ids]
 
